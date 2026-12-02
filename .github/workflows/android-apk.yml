@@ -22,6 +22,8 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
       - run: bun install
+      - name: Build standalone web bundle
+        run: bun run build
       - run: bunx cap add android
       - run: bunx cap sync android
       - name: Build debug APK

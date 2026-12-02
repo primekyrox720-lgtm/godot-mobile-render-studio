@@ -20,7 +20,22 @@ export default function Editor() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<Engine | null>(null);
   const [state, setState] = useState<SceneState>(() => {
-    try { const raw = localStorage.getItem(STORE); if (raw) return applyPatch(defaultScene(), JSON.parse(raw) as ScenePatch); } catch { /* ignore */ }
+    const isMobile = typeof navigator !== "undefined" && (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 0 && window.matchMedia("(pointer: coarse)").matches));
+    try {
+      const raw = localStorage.getItem(STORE);
+      if (raw) {
+        const s = applyPatch(defaultScene(), JSON.parse(raw) as ScenePatch);
+        if (isMobile) {
+          // Automatic optimization for Motorola G7 Power (Adreno 506) and mobile devices
+          s.render.resolution = "720p";
+          s.render.aa = "fxaa";
+          s.render.ao.enabled = false;
+          s.sun.shadowMapSize = 1024;
+          s.profile = "apk";
+        }
+        return s;
+      }
+    } catch { /* ignore */ }
     return defaultScene();
   });
   const [selectedId, setSelectedId] = useState<string | null>(null);

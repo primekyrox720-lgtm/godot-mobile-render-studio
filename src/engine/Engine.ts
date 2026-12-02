@@ -16,6 +16,7 @@ import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { makeAsphalt, makeConcrete, makeFacade, makePuddleMask, makeRoadMarkings } from "./textures";
 import { pixelRatioFor, type SceneObject, type SceneState } from "./types";
+import { AdaptiveResolution, frameDue, renderingPolicy } from "./performance";
 
 export interface MemoryReport {
   texturesMB: number;
@@ -28,6 +29,11 @@ export interface MemoryReport {
   bufferW: number;
   bufferH: number;
   fps: number;
+  targetFps: number;
+  resolutionScale: number;
+  frameMs: number;
+  cpuMs: number;
+  gpuMs: number | null;
 }
 
 export interface EngineCallbacks {
@@ -93,6 +99,17 @@ export class Engine {
   private selected: string | null = null;
   private disposed = false;
   private ready = false;
+  private mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 0 && window.matchMedia("(pointer: coarse)").matches);
+  private policy = renderingPolicy(this.mobile);
+  private adaptive = new AdaptiveResolution(this.policy.targetFps);
+  private lastRender = 0;
+  private frameMs = 0;
+  private cpuMs = 0;
+  private gpuMs: number | null = null;
+  private hidden = false;
+  private gpuTimer: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null = null;
+  private gpuQueries: WebGLQuery[] = [];
+  private spikes: Array<{ intervalMs: number; cpuMs: number; objects: number; programs: number }> = [];
   // ---------- play mode ----------
   private playing = false;
   private player: THREE.Group | null = null;
@@ -117,7 +134,8 @@ export class Engine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.anisotropy = Math.min(this.renderer.capabilities.getMaxAnisotropy(), this.mobile ? 2 : 16);
+    this.gpuTimer = this.renderer.getContext().getExtension("EXT_disjoint_timer_query_webgl2") as typeof this.gpuTimer;
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
 
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
@@ -162,7 +180,7 @@ export class Engine {
     this.scene.add(s, s.target);
 
     // Road with wet/dust/puddle shader
-    const asphalt = makeAsphalt(this.anisotropy);
+    const asphalt = makeAsphalt(this.anisotropy, this.mobile ? 512 : 1024);
     for (const t of Object.values(asphalt)) t.repeat.set(8, 30);
     this.groundUniforms.uPuddleMap.value = makePuddleMask();
     this.groundMat = new THREE.MeshStandardMaterial({ ...asphalt, roughness: 1, metalness: 0, normalScale: new THREE.Vector2(0.8, 0.8) });
@@ -391,9 +409,11 @@ export class Engine {
     const key = `${s.render.aa}|${s.render.ao.enabled}|${s.render.bloom.enabled}`;
     if (key !== this.composerKey) { this.composerKey = key; this.buildComposer(); }
     if (!prev || prev.render.resolution !== s.render.resolution) this.resize();
-    this.bloom.strength = s.render.bloom.strength;
-    this.bloom.radius = s.render.bloom.radius;
-    this.bloom.threshold = s.render.bloom.threshold;
+    if (this.bloom) {
+      this.bloom.strength = s.render.bloom.strength;
+      this.bloom.radius = s.render.bloom.radius;
+      this.bloom.threshold = s.render.bloom.threshold;
+    }
     if (this.gtao) { this.gtao.updateGtaoMaterial({ radius: s.render.ao.radius }); this.gtao.blendIntensity = s.render.ao.intensity; }
     const gu = this.grade.uniforms;
     gu["contrast"]!.value = s.render.contrast;
@@ -426,36 +446,46 @@ export class Engine {
   }
 
   private buildComposer() {
-    const s = this.state!;
-    this.composer?.dispose();
-    this.gtao?.dispose();
+    const s = this.state;
+    if (!s) return;
+    if (this.composer) {
+      for (const pass of this.composer.passes) pass.dispose();
+      this.composer.dispose();
+    }
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
-    const rt = new THREE.WebGLRenderTarget(Math.max(1, size.x), Math.max(1, size.y), { type: THREE.HalfFloatType, samples: s.render.aa === "msaa" ? 4 : 0 });
+    const aa = this.mobile && s.render.aa !== "none" ? "fxaa" : s.render.aa;
+    const rt = new THREE.WebGLRenderTarget(Math.max(1, size.x), Math.max(1, size.y), { type: THREE.HalfFloatType, samples: aa === "msaa" ? 4 : 0 });
     this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.gtao = null;
     if (s.render.ao.enabled) {
       this.gtao = new GTAOPass(this.scene, this.camera, size.x, size.y);
+      const aoResize = this.gtao.setSize.bind(this.gtao);
+      this.gtao.setSize = (w, h) => aoResize(Math.max(1, Math.round(w * this.policy.postScale)), Math.max(1, Math.round(h * this.policy.postScale)));
       this.gtao.output = GTAOPass.OUTPUT.Default;
       this.composer.addPass(this.gtao);
     }
     this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.2, 0.4, 0.9);
+    const bloomResize = this.bloom.setSize.bind(this.bloom);
+    this.bloom.setSize = (w, h) => bloomResize(Math.max(1, Math.round(w * this.policy.postScale)), Math.max(1, Math.round(h * this.policy.postScale)));
     this.bloom.enabled = s.render.bloom.enabled;
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(GradeShader);
     this.composer.addPass(this.grade);
-    if (s.render.aa === "smaa") this.composer.addPass(new SMAAPass());
-    if (s.render.aa === "fxaa") this.composer.addPass(new FXAAPass());
+    if (aa === "smaa") this.composer.addPass(new SMAAPass());
+    if (aa === "fxaa") this.composer.addPass(new FXAAPass());
     this.resize();
+    this.adaptive.resetSamples();
   }
 
-  private resize() {
+  private resize(fullQuality = false) {
     const parent = this.canvas.parentElement;
     if (!parent || !this.state || !this.composer) return;
     const w = parent.clientWidth, h = parent.clientHeight;
     if (!w || !h) return;
-    const pr = pixelRatioFor(this.state.render.resolution, w, h, window.devicePixelRatio || 1);
+    const requested = pixelRatioFor(this.state.render.resolution, w, h, window.devicePixelRatio || 1, this.mobile);
+    const pr = fullQuality ? requested : Math.min(requested, this.policy.maxPixelRatio) * this.adaptive.scale;
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(pr);
@@ -639,10 +669,11 @@ export class Engine {
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     const px = size.x * size.y;
     const s = this.state;
-    const samples = s?.render.aa === "msaa" ? 4 : 1;
+    const samples = !this.mobile && s?.render.aa === "msaa" ? 4 : 1;
     // composer: 2 ping-pong HalfFloat RGBA (+MSAA), bloom mip chain ~1.4x, GTAO normals/depth ~2x, default framebuffer RGBA+depth
-    let targets = px * 8 * 2 * samples + px * 8 * 0.7 + px * 8;
-    if (s?.render.ao.enabled) targets += px * 12;
+    const postArea = this.policy.postScale ** 2;
+    let targets = px * 8 * 2 * samples + px * 8 * 0.7 * postArea + px * 8;
+    if (s?.render.ao.enabled) targets += px * 12 * postArea;
     const sm = this.sun.shadow.mapSize.x; targets += sm * sm * 4;
     targets += (this.envRT ? 256 * 256 * 6 * 8 * 1.5 : 0) + (this.hdriEnv ? 256 * 256 * 6 * 8 * 1.5 : 0);
     const MB = 1024 * 1024;
@@ -653,6 +684,7 @@ export class Engine {
       totalMB: (tex + geo + targets) / MB + (heap ? heap.usedJSHeapSize / MB : 0),
       jsHeapMB: heap ? heap.usedJSHeapSize / MB : null,
       drawCalls: info.calls, triangles: info.triangles, bufferW: size.x, bufferH: size.y, fps: this.fps,
+      targetFps: this.policy.targetFps, resolutionScale: this.adaptive.scale, frameMs: this.frameMs, cpuMs: this.cpuMs, gpuMs: this.gpuMs,
     };
   }
 
@@ -675,18 +707,79 @@ export class Engine {
   }
 
   /** Full-resolution still at the current render resolution (e.g. 4K). */
-  exportStill(): string { return this.canvas.toDataURL("image/png"); }
+  exportStill(): string {
+    try {
+      this.resize(true);
+      this.composer?.render();
+      return this.canvas.toDataURL("image/png");
+    } finally { this.resize(); this.adaptive.resetSamples(); }
+  }
+
+  performanceReport(): string {
+    const m = this.memory();
+    return ["# Lumen performance", `- Device policy: ${this.mobile ? "mobile" : "desktop"}`,
+      `- Renderer: ${this.renderer.getContext().getParameter(this.renderer.getContext().RENDERER)}`,
+      `- FPS: ${m.fps.toFixed(1)} / ${m.targetFps}`, `- Buffer: ${m.bufferW}×${m.bufferH}; adaptive scale: ${Math.round(m.resolutionScale * 100)}%`,
+      `- Frame interval: ${m.frameMs.toFixed(2)} ms; CPU submission: ${m.cpuMs.toFixed(2)} ms; GPU: ${m.gpuMs === null ? "timer unavailable (interval-based adaptation)" : `${m.gpuMs.toFixed(2)} ms`}`,
+      "- Frame interval includes display wait and other page work; CPU submission is not GPU time.",
+      `- Calls: ${m.drawCalls}; triangles: ${m.triangles}; estimated memory: ${m.totalMB.toFixed(1)} MB`,
+      `- Camera: ${this.camera.position.toArray().map((n) => n.toFixed(2)).join(", ")}`,
+      "## Recent slow frames (interval / CPU / objects / compiled programs)",
+      ...this.spikes.map((s) => `- ${s.intervalMs.toFixed(1)} ms / ${s.cpuMs.toFixed(1)} ms / ${s.objects} / ${s.programs}`)].join("\n");
+  }
+
+  private readGpuTimer() {
+    const gl = this.renderer.getContext();
+    if (!(gl instanceof WebGL2RenderingContext)) return;
+    const timer = this.gpuTimer;
+    if (!timer) return;
+    if (gl.getParameter(timer.GPU_DISJOINT_EXT)) {
+      for (const query of this.gpuQueries) gl.deleteQuery(query);
+      this.gpuQueries = [];
+      this.gpuMs = null;
+      return;
+    }
+    const query = this.gpuQueries[0];
+    if (query && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+      this.gpuMs = Number(gl.getQueryParameter(query, gl.QUERY_RESULT)) / 1e6;
+      gl.deleteQuery(query);
+      this.gpuQueries.shift();
+    }
+  }
 
   // ---------- loop ----------
   private loop = () => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
     if (!this.composer) return;
-    const now0 = performance.now(); const dt = Math.min((now0 - this.lastT) / 1000, 0.05); this.lastT = now0;
+    const now0 = performance.now();
+    if (document.hidden) { this.hidden = true; return; }
+    if (this.hidden) {
+      this.hidden = false;
+      this.lastT = now0; this.lastRender = 0; this.lastFpsT = now0; this.frames = 0;
+      this.adaptive.resetSamples();
+    }
+    if (!frameDue(now0, this.lastRender, this.policy.targetFps)) return;
+    const interval = this.lastRender ? now0 - this.lastT : 1000 / this.policy.targetFps;
+    this.lastRender = now0 - ((now0 - this.lastRender) % (1000 / this.policy.targetFps));
+    const dt = Math.min((now0 - this.lastT) / 1000, 0.05); this.lastT = now0;
+    this.readGpuTimer();
     if (this.playing) this.stepPlayer(dt); else this.controls.update();
     this.renderer.info.autoReset = false;
     this.renderer.info.reset();
+    const gl = this.renderer.getContext();
+    const gl2 = gl instanceof WebGL2RenderingContext ? gl : null;
+    const query = gl2 && this.gpuTimer && this.gpuQueries.length < 4 ? gl2.createQuery() : null;
+    if (query && gl2 && this.gpuTimer) gl2.beginQuery(this.gpuTimer.TIME_ELAPSED_EXT, query);
     this.composer.render();
+    if (query && gl2 && this.gpuTimer) { gl2.endQuery(this.gpuTimer.TIME_ELAPSED_EXT); this.gpuQueries.push(query); }
+    this.cpuMs = performance.now() - now0;
+    this.frameMs = interval;
+    if (import.meta.env.DEV && interval > 1000 / this.policy.targetFps * 1.5) {
+      this.spikes.push({ intervalMs: interval, cpuMs: this.cpuMs, objects: this.objects.size, programs: this.renderer.info.programs?.length ?? 0 });
+      if (this.spikes.length > 20) this.spikes.shift();
+    }
+    if (this.adaptive.observe(interval, this.gpuMs ?? this.cpuMs)) this.resize();
     this.frames++;
     const now = performance.now();
     if (now - this.lastFpsT > 1000) { this.fps = (this.frames * 1000) / (now - this.lastFpsT); this.frames = 0; this.lastFpsT = now; }
@@ -699,6 +792,9 @@ export class Engine {
     window.removeEventListener("keydown", this.onKey); window.removeEventListener("keyup", this.onKey);
     this.ro.disconnect();
     this.gizmo.dispose(); this.controls.dispose();
+    const gl = this.renderer.getContext();
+    if (gl instanceof WebGL2RenderingContext) for (const query of this.gpuQueries) gl.deleteQuery(query);
+    if (this.composer) for (const pass of this.composer.passes) pass.dispose();
     this.composer?.dispose(); this.pmrem.dispose(); this.envRT?.dispose();
     this.scene.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose(); });
     this.renderer.dispose();

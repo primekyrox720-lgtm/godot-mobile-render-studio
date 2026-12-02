@@ -2,7 +2,7 @@
 
 export type ResolutionPreset = "720p" | "1080p" | "1440p" | "4k" | "native";
 export type AAMode = "msaa" | "smaa" | "fxaa" | "none";
-export type ProfileId = "editor" | "apk" | "ultra";
+export type ProfileId = "apk" | "editor" | "ultra";
 export type ObjectKind = "building" | "car" | "sphere" | "model" | "lamp";
 
 export interface SceneObject {
@@ -66,10 +66,11 @@ export interface Profile {
   ao: boolean;
 }
 
+// Profiles tuned specifically for mobile hardware (Motorola Moto G7 Power / Adreno 506) and desktop
 export const PROFILES: Record<ProfileId, Profile> = {
-  editor: { id: "editor", label: "Éditeur 500 Mo+", budgetMB: 500, resolution: "1080p", aa: "fxaa", shadowMapSize: 2048, ao: false },
-  apk: { id: "apk", label: "APK Haute Qualité ~750 Mo", budgetMB: 750, resolution: "1440p", aa: "smaa", shadowMapSize: 2048, ao: true },
-  ultra: { id: "ultra", label: "4K Ultra ~1 Go", budgetMB: 1000, resolution: "4k", aa: "msaa", shadowMapSize: 4096, ao: true },
+  apk: { id: "apk", label: "Moto G7 / Mobile Fluide 30 FPS", budgetMB: 250, resolution: "720p", aa: "fxaa", shadowMapSize: 1024, ao: false },
+  editor: { id: "editor", label: "Éditeur 1080p", budgetMB: 450, resolution: "1080p", aa: "fxaa", shadowMapSize: 1024, ao: false },
+  ultra: { id: "ultra", label: "4K Ultra Photoreal", budgetMB: 900, resolution: "4k", aa: "msaa", shadowMapSize: 2048, ao: true },
 };
 
 export const RESOLUTION_HEIGHT: Record<Exclude<ResolutionPreset, "native">, number> = {
@@ -79,12 +80,14 @@ export const RESOLUTION_HEIGHT: Record<Exclude<ResolutionPreset, "native">, numb
   "4k": 2160,
 };
 
-/** Pixel ratio needed so the drawing buffer's longest side reaches the preset (capped for GPU safety). */
-export function pixelRatioFor(preset: ResolutionPreset, cssW: number, cssH: number, devicePR: number): number {
-  if (preset === "native") return Math.min(devicePR, 3);
+/** Pixel ratio needed so the drawing buffer fits the target resolution, strictly capped on mobile for GPU stability. */
+export function pixelRatioFor(preset: ResolutionPreset, cssW: number, cssH: number, devicePR: number, mobile = false): number {
+  if (preset === "native") return Math.min(devicePR, mobile ? 1.0 : 2.5);
   const targetShort = RESOLUTION_HEIGHT[preset];
   const short = Math.max(1, Math.min(cssW, cssH));
-  return Math.min(4, Math.max(0.5, targetShort / short));
+  // On Motorola G7 Power (Adreno 506), capping at 1.0 gives a crisp 720p buffer with high framerate
+  const maxCap = mobile ? 1.0 : 2.5;
+  return Math.min(maxCap, Math.max(0.5, targetShort / short));
 }
 
 export type BudgetLevel = "ok" | "warn" | "over";
@@ -107,12 +110,10 @@ export function applyProfile(state: SceneState, id: ProfileId): SceneState {
 type DeepPartial<T> = T extends unknown[] ? T : T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
 export type ScenePatch = DeepPartial<Omit<SceneState, "objects" | "version">> & {
   objects?: Array<Partial<SceneObject> & { id: string }>;
-  /** Ids of objects to delete (AI or UI). */
   removeObjects?: string[];
 };
 
 const KINDS: ObjectKind[] = ["building", "car", "sphere", "model", "lamp"];
-/** Default object for a kind; used when a patch introduces a new id with a kind. */
 export function newObject(id: string, kind: ObjectKind): SceneObject {
   return { id, name: id, kind, position: [0, kind === "sphere" ? 1 : 0, 0], rotationY: 0, scale: kind === "building" ? 10 : 1, color: kind === "car" ? "#1d3d6b" : "#b0a898", metalness: kind === "car" ? 0.6 : 0, roughness: kind === "car" ? 0.3 : 0.7, visible: true };
 }
@@ -124,7 +125,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 function mergeDeep(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base };
   for (const [k, v] of Object.entries(patch)) {
-    if (!(k in base) || v === undefined || v === null) continue; // ignore unknown keys from AI
+    if (!(k in base) || v === undefined || v === null) continue;
     const b = base[k];
     if (isPlainObject(b) && isPlainObject(v)) out[k] = mergeDeep(b, v);
     else if (typeof b === typeof v || (Array.isArray(b) && Array.isArray(v))) out[k] = v;
@@ -132,7 +133,6 @@ function mergeDeep(base: Record<string, unknown>, patch: Record<string, unknown>
   return out;
 }
 
-/** Merge a partial patch (e.g. from the AI art director); objects merge by id, unknown keys ignored. */
 export function applyPatch(state: SceneState, patch: ScenePatch): SceneState {
   const { objects, removeObjects, ...rest } = patch;
   const merged = mergeDeep(state as unknown as Record<string, unknown>, rest as Record<string, unknown>) as unknown as SceneState;
@@ -142,7 +142,6 @@ export function applyPatch(state: SceneState, patch: ScenePatch): SceneState {
       const p = objects.find((x) => x.id === o.id);
       return p ? (mergeDeep(o as unknown as Record<string, unknown>, p) as unknown as SceneObject) : o;
     });
-    // New ids create objects, except "model" (needs a loaded asset, handled by placeModel actions).
     for (const p of objects) {
       if (list.some((o) => o.id === p.id) || !p.kind || !KINDS.includes(p.kind) || p.kind === "model") continue;
       list = [...list, mergeDeep(newObject(p.id, p.kind) as unknown as Record<string, unknown>, p) as unknown as SceneObject];
@@ -185,17 +184,17 @@ export function defaultScene(): SceneState {
     version: 1,
     profile: "apk",
     render: {
-      resolution: "1080p",
-      aa: "smaa",
+      resolution: "720p",
+      aa: "fxaa",
       exposure: 0.9,
       contrast: 1.06,
       saturation: 1.0,
       temperature: 0.1,
-      vignette: 0.25,
-      bloom: { enabled: true, strength: 0.18, radius: 0.4, threshold: 0.92 },
-      ao: { enabled: true, radius: 0.6, intensity: 0.8 },
+      vignette: 0.2,
+      bloom: { enabled: false, strength: 0.1, radius: 0.3, threshold: 0.95 },
+      ao: { enabled: false, radius: 0.6, intensity: 0.8 },
     },
-    sun: { azimuth: 135, elevation: 18, intensity: 3.2, color: "#ffe2bf", shadowMapSize: 2048, shadowBias: -0.0004, shadowNormalBias: 0.03, shadowRadius: 3 },
+    sun: { azimuth: 135, elevation: 18, intensity: 3.2, color: "#ffe2bf", shadowMapSize: 1024, shadowBias: -0.0004, shadowNormalBias: 0.03, shadowRadius: 3 },
     environment: { intensity: 0.9, turbidity: 6, rayleigh: 1.6, fogDensity: 0.006, fogColor: "#c9c2b8", useHdri: false },
     ground: { wetness: 0.35, puddles: 0.45, dust: 0.15, roughness: 0.85 },
     camera: { fov: 45, position: [14, 4.5, 18], target: [0, 1.5, 0] },
