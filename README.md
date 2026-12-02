@@ -9,4 +9,4 @@ Moteur de rendu 3D photoréaliste mobile-first inspiré de Godot, encapsulable e
 - **Contrôles tactiles mobile-first** : Orbite 1-2 doigts, zoom pincement, gizmos 3D (déplacement, rotation, échelle), mode jeu TPS avec joystick virtuel.
 - **Gestion mémoire Android** : Profils 500 Mo, 750 Mo et 1 Go avec monitoring VRAM en temps réel et alertes de budget.
 - **Copilote IA** : Coach pas à pas et Directeur Artistique avec auto-apply via Lovable AI Gateway.
-- **Packaging APK** : Capacitor + GitHub Actions workflow.
+- **Packaging APK** : Capacitor + GitHub Actions workflow...
