@@ -1,0 +1,23 @@
+{
+  "name": "lumen-3d-mobile-engine",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/core": "^9.0.0",
+    "three": "^0.187.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "lucide-react": "^0.575.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9",
+    "typescript": "^5.8.3",
+    "vite": "8.1.7"
+  }
+}
