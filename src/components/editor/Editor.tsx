@@ -12,7 +12,7 @@ export type AiAction =
   | { type: "applyTexture"; assetId: string; slot?: "map" | "normalMap" | "roughnessMap" | "metalnessMap" | "aoMap"; target?: string | null }
   | { type: "loadHdri"; assetId: string };
 
-const STORE = "lumen-scene-v1";
+const STORE = "lumen-scene-v2"; // v2: empty starting scene (old demo street saves are ignored)
 const KIND_ICON: Record<ObjectKind, typeof Box> = { building: Building2, car: Car, sphere: Circle, model: Package, sculpt: Sparkles, lamp: Lamp };
 type Panel = "tree" | "inspector" | "ai" | null;
 
@@ -145,7 +145,7 @@ export default function Editor() {
           <TreeItem label="Soleil (DirectionalLight)" onClick={() => { setTab("sun"); setPanel("inspector"); }} />
           <TreeItem label="Ciel / HDRI (PMREM)" onClick={() => { setTab("env"); setPanel("inspector"); }} />
           <TreeItem label="Caméra" onClick={() => { setTab("camera"); setPanel("inspector"); }} />
-          <TreeItem label="Route & trottoirs" onClick={() => { setTab("ground"); setPanel("inspector"); }} />
+          <TreeItem label="Sol" onClick={() => { setTab("ground"); setPanel("inspector"); }} />
           <TreeItem label="Post-processing" onClick={() => { setTab("render"); setPanel("inspector"); }} />
         </TreeGroup>
         {(["building", "car", "lamp", "sphere", "model", "sculpt"] as ObjectKind[]).map((k) => {

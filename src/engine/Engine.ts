@@ -14,7 +14,7 @@ import { FXAAPass } from "three/addons/postprocessing/FXAAPass.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { makeAsphalt, makeConcrete, makeFacade, makePuddleMask, makeRoadMarkings } from "./textures";
+import { makeFacade, makePuddleMask } from "./textures";
 import { pixelRatioFor, type SceneObject, type SceneState } from "./types";
 import { AdaptiveResolution, frameDue, renderingPolicy } from "./performance";
 
@@ -179,11 +179,17 @@ export class Engine {
     s.shadow.camera.near = 1; s.shadow.camera.far = 200;
     this.scene.add(s, s.target);
 
-    // Road with wet/dust/puddle shader
-    const asphalt = makeAsphalt(this.anisotropy, this.mobile ? 512 : 1024);
-    for (const t of Object.values(asphalt)) t.repeat.set(8, 30);
+    // Empty stage: one neutral floor (keeps wet/dust/puddle shader) + editor grid. No road, no sidewalks.
+    const floorCanvas = document.createElement("canvas");
+    floorCanvas.width = floorCanvas.height = 4;
+    const fctx = floorCanvas.getContext("2d")!;
+    fctx.fillStyle = "#6f6d6a"; fctx.fillRect(0, 0, 4, 4);
+    const floorMap = new THREE.CanvasTexture(floorCanvas);
+    floorMap.colorSpace = THREE.SRGBColorSpace;
+    floorMap.wrapS = floorMap.wrapT = THREE.RepeatWrapping;
+    floorMap.repeat.set(40, 40);
     this.groundUniforms.uPuddleMap.value = makePuddleMask();
-    this.groundMat = new THREE.MeshStandardMaterial({ ...asphalt, roughness: 1, metalness: 0, normalScale: new THREE.Vector2(0.8, 0.8) });
+    this.groundMat = new THREE.MeshStandardMaterial({ map: floorMap, roughness: 1, metalness: 0 });
     const u = this.groundUniforms;
     this.groundMat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, u);
@@ -192,7 +198,7 @@ export class Engine {
         .replace(
           "#include <map_fragment>",
           `#include <map_fragment>
-          float pm = texture2D(uPuddleMap, vMapUv * vec2(0.09, 0.03)).r;
+          float pm = texture2D(uPuddleMap, vMapUv * vec2(0.05, 0.05)).r;
           float pth = 1.0 - uPuddles * 0.55;
           float puddle = smoothstep(pth - 0.015, pth + 0.05, pm) * step(0.001, uPuddles);
           float wetAmt = clamp(max(uWet, puddle), 0.0, 1.0);
@@ -206,36 +212,20 @@ export class Engine {
           roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.3, uWet * (1.0 - puddle));
           roughnessFactor = mix(roughnessFactor, 1.0, uDust * 0.5 * (1.0 - wetAmt));
           roughnessFactor = mix(roughnessFactor, 0.015, puddle);`,
-        )
-        .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize(mix(normal, normalize(vNormal), puddle));");
+        );
     };
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(14, 200), this.groundMat);
-    road.rotation.x = -Math.PI / 2;
-    road.receiveShadow = true;
-    road.name = "Route";
-    this.scene.add(road);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), this.groundMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    floor.name = "Sol";
+    this.scene.add(floor);
 
-    const markings = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.3, 200),
-      new THREE.MeshStandardMaterial({ map: (() => { const t = makeRoadMarkings(this.anisotropy); t.repeat.set(1, 40); return t; })(), transparent: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2 }),
-    );
-    markings.rotation.x = -Math.PI / 2;
-    markings.position.y = 0.005;
-    markings.receiveShadow = true;
-    this.scene.add(markings);
-
-    const conc = makeConcrete(this.anisotropy);
-    for (const t of Object.values(conc)) t.repeat.set(2, 50);
-    const swMat = new THREE.MeshStandardMaterial({ ...conc, roughness: 0.9 });
-    for (const side of [-1, 1]) {
-      const sw = new THREE.Mesh(new THREE.BoxGeometry(4, 0.18, 200), swMat);
-      sw.position.set(side * 9, 0.09, 0);
-      sw.receiveShadow = true; sw.castShadow = true;
-      this.scene.add(sw);
-    }
-    const grass = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: "#4a4438", roughness: 1 }));
-    grass.rotation.x = -Math.PI / 2; grass.position.y = -0.01; grass.receiveShadow = true;
-    this.scene.add(grass);
+    const grid = new THREE.GridHelper(200, 200, 0x8a8a8a, 0x555555);
+    grid.position.y = 0.002;
+    (grid.material as THREE.Material).transparent = true;
+    (grid.material as THREE.Material).opacity = 0.35;
+    grid.name = "Grille";
+    this.scene.add(grid);
   }
 
   private facade(seed: number) {
