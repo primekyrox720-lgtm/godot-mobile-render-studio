@@ -1,6 +1,6 @@
 // Real AI only: every call goes to the Lovable-hosted backend, which calls Lovable AI Gateway server-side.
 // No simulated / offline answers: if the backend is unreachable, the user sees the real error.
-const API_BASE = ((import.meta as any).env?.VITE_AI_API_BASE as string | undefined)?.replace(/\/$/, "") || "https://mobile-render-workshop.lovable.app";
+const API_BASE = ((import.meta as any).env?.VITE_AI_API_BASE as string | undefined)?.replace(/\/$/, "") || "https://lumen-scene-copilot.lovable.app";
 
 type AiError = { error: string };
 

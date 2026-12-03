@@ -164,8 +164,18 @@ export function applyPatch(state: SceneState, patch: ScenePatch): SceneState {
     }
   }
   if (Array.isArray(removeObjects)) list = list.filter((o) => !removeObjects.includes(o.id));
-  merged.objects = list;
+  merged.objects = list.map(normalizeObject);
   return clampState(merged);
+}
+
+/** AI patches can send scale as [x,y,z], strings, etc.: coerce to what the engine expects. */
+function normalizeObject(o: SceneObject): SceneObject {
+  const num = (v: unknown, d: number) => { const n = typeof v === "string" ? parseFloat(v) : (v as number); return typeof n === "number" && Number.isFinite(n) ? n : d; };
+  const raw = o as unknown as Record<string, unknown>;
+  const sc = Array.isArray(raw["scale"]) ? (raw["scale"] as unknown[]).reduce<number>((m, v) => Math.max(m, num(v, 0)), 0) || 1 : num(raw["scale"], 1);
+  const pos = Array.isArray(raw["position"]) ? [0, 1, 2].map((i) => num((raw["position"] as unknown[])[i], 0)) as [number, number, number] : [0, 0, 0] as [number, number, number];
+  const rot = Array.isArray(raw["rotationY"]) ? num((raw["rotationY"] as unknown[])[1], 0) : num(raw["rotationY"], 0);
+  return { ...o, scale: sc > 0 ? sc : 1, position: pos, rotationY: rot, metalness: Math.min(1, Math.max(0, num(o.metalness, 0))), roughness: Math.min(1, Math.max(0, num(o.roughness, 0.6))), visible: o.visible !== false };
 }
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
