@@ -3,7 +3,19 @@
 export type ResolutionPreset = "720p" | "1080p" | "1440p" | "4k" | "native";
 export type AAMode = "msaa" | "smaa" | "fxaa" | "none";
 export type ProfileId = "apk" | "editor" | "ultra";
-export type ObjectKind = "building" | "car" | "sphere" | "model" | "lamp";
+export type ObjectKind = "building" | "car" | "sphere" | "model" | "lamp" | "sculpt";
+export type PartShape = "box" | "sphere" | "cylinder" | "cone" | "torus" | "capsule";
+
+/** One primitive of an AI-sculpted/refined model (from a photo or retouching). Local metres, rotation in radians. */
+export interface SculptPart {
+  shape: PartShape;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  size: [number, number, number];
+  color: string;
+  metalness: number;
+  roughness: number;
+}
 
 export interface SceneObject {
   id: string;
@@ -16,6 +28,7 @@ export interface SceneObject {
   metalness: number;
   roughness: number;
   visible: boolean;
+  parts?: SculptPart[];
 }
 
 export interface SceneState {
@@ -113,8 +126,11 @@ export type ScenePatch = DeepPartial<Omit<SceneState, "objects" | "version">> & 
   removeObjects?: string[];
 };
 
-const KINDS: ObjectKind[] = ["building", "car", "sphere", "model", "lamp"];
+const KINDS: ObjectKind[] = ["building", "car", "sphere", "model", "lamp", "sculpt"];
 export function newObject(id: string, kind: ObjectKind): SceneObject {
+  if (kind === "sculpt") {
+    return { id, name: id, kind, position: [0, 0, 0], rotationY: 0, scale: 1, color: "#ffffff", metalness: 0, roughness: 0.6, visible: true, parts: [] };
+  }
   return { id, name: id, kind, position: [0, kind === "sphere" ? 1 : 0, 0], rotationY: 0, scale: kind === "building" ? 10 : 1, color: kind === "car" ? "#1d3d6b" : "#b0a898", metalness: kind === "car" ? 0.6 : 0, roughness: kind === "car" ? 0.3 : 0.7, visible: true };
 }
 
@@ -173,6 +189,74 @@ export function clampState(s: SceneState): SceneState {
       roughness: clamp(s.ground.roughness, 0.05, 1),
     },
   };
+}
+
+const SHAPES: PartShape[] = ["box", "sphere", "cylinder", "cone", "torus", "capsule"];
+const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+const vec = (v: unknown, d: number, lo: number, hi: number): [number, number, number] => {
+  const a = Array.isArray(v) ? v : [];
+  return [0, 1, 2].map((i) => clamp(num(a[i], d), lo, hi)) as [number, number, number];
+};
+
+/** Validate AI-produced primitives: unknown shapes dropped, sizes clamped to 1 cm..20 m, at most 160 parts. */
+export function sanitizeParts(raw: unknown): SculptPart[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SculptPart[] = [];
+  for (const r of raw) {
+    if (!isPlainObject(r) || !SHAPES.includes(r["shape"] as PartShape)) continue;
+    const color = typeof r["color"] === "string" && /^#[0-9a-fA-F]{6}$/.test(r["color"]) ? r["color"] : "#9a9a9a";
+    out.push({
+      shape: r["shape"] as PartShape,
+      position: vec(r["position"], 0, -25, 25),
+      rotation: vec(r["rotation"], 0, -7, 7),
+      size: vec(r["size"], 0.5, 0.01, 20),
+      color,
+      metalness: clamp(num(r["metalness"], 0), 0, 1),
+      roughness: clamp(num(r["roughness"], 0.6), 0, 1),
+    });
+    if (out.length >= 160) break;
+  }
+  return out;
+}
+
+/** Converts any existing SceneObject into editable modular 3D parts ready for AI refinement. */
+export function objectToParts(o: SceneObject): SculptPart[] {
+  if (o.kind === "sculpt" && Array.isArray(o.parts) && o.parts.length > 0) {
+    return o.parts;
+  }
+  if (o.kind === "car") {
+    return [
+      { shape: "box", position: [0, 0.5, 0], rotation: [0, 0, 0], size: [1.8, 0.55, 4.0], color: o.color, metalness: o.metalness, roughness: o.roughness },
+      { shape: "box", position: [0, 0.95, -0.2], rotation: [0, 0, 0], size: [1.35, 0.45, 2.1], color: "#1a1a1a", metalness: 0.9, roughness: 0.1 },
+      { shape: "cylinder", position: [-0.95, 0.35, 1.2], rotation: [0, 0, 1.5708], size: [0.7, 0.3, 0.7], color: "#222222", metalness: 0.4, roughness: 0.6 },
+      { shape: "cylinder", position: [0.95, 0.35, 1.2], rotation: [0, 0, 1.5708], size: [0.7, 0.3, 0.7], color: "#222222", metalness: 0.4, roughness: 0.6 },
+      { shape: "cylinder", position: [-0.95, 0.35, -1.2], rotation: [0, 0, 1.5708], size: [0.7, 0.3, 0.7], color: "#222222", metalness: 0.4, roughness: 0.6 },
+      { shape: "cylinder", position: [0.95, 0.35, -1.2], rotation: [0, 0, 1.5708], size: [0.7, 0.3, 0.7], color: "#222222", metalness: 0.4, roughness: 0.6 },
+      { shape: "sphere", position: [-0.65, 0.55, 1.95], rotation: [0, 0, 0], size: [0.25, 0.15, 0.15], color: "#fff9c4", metalness: 0.1, roughness: 0.1 },
+      { shape: "sphere", position: [0.65, 0.55, 1.95], rotation: [0, 0, 0], size: [0.25, 0.15, 0.15], color: "#fff9c4", metalness: 0.1, roughness: 0.1 },
+    ];
+  }
+  if (o.kind === "building") {
+    return [
+      { shape: "box", position: [0, o.scale / 2, 0], rotation: [0, 0, 0], size: [8, o.scale, 8], color: o.color, metalness: o.metalness, roughness: o.roughness },
+      { shape: "box", position: [0, o.scale + 0.15, 0], rotation: [0, 0, 0], size: [8.2, 0.3, 8.2], color: "#3a3a3a", metalness: 0.1, roughness: 0.9 },
+    ];
+  }
+  if (o.kind === "sphere") {
+    return [
+      { shape: "sphere", position: [0, 1, 0], rotation: [0, 0, 0], size: [2, 2, 2], color: o.color, metalness: o.metalness, roughness: o.roughness },
+    ];
+  }
+  if (o.kind === "lamp") {
+    return [
+      { shape: "cylinder", position: [0, 3, 0], rotation: [0, 0, 0], size: [0.12, 6, 0.12], color: o.color, metalness: o.metalness, roughness: o.roughness },
+      { shape: "box", position: [0, 5.95, 0.75], rotation: [0, 0, 0], size: [0.08, 0.08, 1.6], color: o.color, metalness: o.metalness, roughness: o.roughness },
+      { shape: "box", position: [0, 5.88, 1.45], rotation: [0, 0, 0], size: [0.35, 0.08, 0.6], color: "#ffffff", metalness: 0, roughness: 0.1 },
+    ];
+  }
+  return [
+    { shape: "box", position: [0, 0.5, 0], rotation: [0, 0, 0], size: [1, 1, 1], color: o.color || "#cccccc", metalness: o.metalness || 0, roughness: o.roughness || 0.5 }
+  ];
 }
 
 function building(id: string, x: number, z: number, h: number, color: string): SceneObject {

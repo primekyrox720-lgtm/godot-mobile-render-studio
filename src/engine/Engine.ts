@@ -303,6 +303,22 @@ export class Engine {
       const m = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), new THREE.MeshPhysicalMaterial({ color: o.color, metalness: o.metalness, roughness: o.roughness }));
       m.castShadow = m.receiveShadow = true; m.userData["paint"] = true;
       g.add(m);
+        } else if (o.kind === "sculpt") {
+      for (const p of o.parts ?? []) {
+        const [sx, sy, sz] = p.size;
+        const geo = p.shape === "box" ? new RoundedBoxGeometry(sx, sy, sz, 3, Math.min(sx, sy, sz) * 0.12)
+          : p.shape === "sphere" ? new THREE.SphereGeometry(0.5, 48, 24)
+          : p.shape === "cylinder" ? new THREE.CylinderGeometry(sx / 2, sx / 2, sy, 40)
+          : p.shape === "cone" ? new THREE.ConeGeometry(sx / 2, sy, 40)
+          : p.shape === "torus" ? new THREE.TorusGeometry(sx / 2, Math.max(0.01, sz / 2), 20, 48)
+          : new THREE.CapsuleGeometry(sx / 2, Math.max(0.01, sy - sx), 10, 24);
+        const mat = new THREE.MeshPhysicalMaterial({ color: p.color, metalness: p.metalness, roughness: p.roughness, clearcoat: p.metalness > 0.4 ? 0.6 : 0 });
+        const m = new THREE.Mesh(geo, mat);
+        if (p.shape === "sphere") m.scale.set(sx, sy, sz);
+        m.position.set(...p.position); m.rotation.set(...p.rotation);
+        m.castShadow = m.receiveShadow = true;
+        g.add(m);
+      }
     } else if (o.kind === "model") {
       const src = this.importedModels.get(o.id);
       if (src) g.add(src);
@@ -319,7 +335,7 @@ export class Engine {
     for (const o of list) {
       const before = prev?.find((p) => p.id === o.id);
       let owned = this.objects.get(o.id);
-      const needsRebuild = !owned || (before && (before.kind !== o.kind || (o.kind === "building" && before.scale !== o.scale)));
+      const needsRebuild = !owned || (before && (before.kind !== o.kind || (o.kind === "building" && before.scale !== o.scale) || (o.kind === "sculpt" && before.parts !== o.parts)));
       if (needsRebuild) {
         if (owned) this.scene.remove(owned.root);
         owned = { id: o.id, root: this.buildObject(o) };

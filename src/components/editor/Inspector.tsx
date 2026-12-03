@@ -1,15 +1,17 @@
 import type { SceneObject, SceneState } from "@/engine/types";
 import { ColorField, Section, Select, Slider, Toggle } from "./controls";
+import { Sparkles } from "lucide-react";
 
 export type InspectorTab = "render" | "sun" | "env" | "ground" | "camera" | "object";
 export const TAB_LABELS: Record<InspectorTab, string> = { render: "Rendu", sun: "Soleil", env: "Environnement", ground: "Sol", camera: "Caméra", object: "Objet" };
 
 type Upd = (fn: (s: SceneState) => SceneState) => void;
 
-export function Inspector({ state, update, tab, setTab, selected, onTexture, onHdri }: {
+export function Inspector({ state, update, tab, setTab, selected, onTexture, onHdri, onRefineAi }: {
   state: SceneState; update: Upd; tab: InspectorTab; setTab: (t: InspectorTab) => void; selected: SceneObject | null;
   onTexture: (slot: "map" | "normalMap" | "roughnessMap" | "metalnessMap" | "aoMap", file: File, target: string | null) => void;
   onHdri: (file: File) => void;
+  onRefineAi?: (id: string) => void;
 }) {
   const r = state.render, sun = state.sun, env = state.environment, g = state.ground;
   const setR = (p: Partial<SceneState["render"]>) => update((s) => ({ ...s, render: { ...s.render, ...p } }));
@@ -109,6 +111,30 @@ export function Inspector({ state, update, tab, setTab, selected, onTexture, onH
           </Section>
         )}
         {tab === "object" && (selected ? (<>
+          <div className="m-2 rounded-sm border border-border bg-accent/40 p-2.5">
+            <div className="mb-1 flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Sparkles className="h-3.5 w-3.5 text-primary" />
+                Affinage 3D par IA
+              </span>
+              {selected.kind === "sculpt" && (
+                <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                  {selected.parts?.length ?? 0} pièces
+                </span>
+              )}
+            </div>
+            <p className="mb-2 text-[11px] text-muted-foreground">
+              Fournis une image et des consignes pour affiner la géométrie et les pièces via AI Gateway.
+            </p>
+            <button
+              type="button"
+              onClick={() => onRefineAi?.(selected.id)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-sm bg-primary px-2.5 py-1.5 text-xs font-semibold text-primary-foreground shadow-sm hover:bg-primary/90"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Affiner avec image & retouche
+            </button>
+          </div>
           <Section title={selected.name}>
             <Slider label="Position X" value={selected.position[0]} min={-60} max={60} step={0.05} onChange={(v) => setObj({ position: [v, selected.position[1], selected.position[2]] })} />
             <Slider label="Position Y" value={selected.position[1]} min={0} max={30} step={0.05} onChange={(v) => setObj({ position: [selected.position[0], v, selected.position[2]] })} />

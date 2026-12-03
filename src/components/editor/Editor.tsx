@@ -13,7 +13,7 @@ export type AiAction =
   | { type: "loadHdri"; assetId: string };
 
 const STORE = "lumen-scene-v1";
-const KIND_ICON: Record<ObjectKind, typeof Box> = { building: Building2, car: Car, sphere: Circle, model: Package, lamp: Lamp };
+const KIND_ICON: Record<ObjectKind, typeof Box> = { building: Building2, car: Car, sphere: Circle, model: Package, sculpt: Sparkles, lamp: Lamp };
 type Panel = "tree" | "inspector" | "ai" | null;
 
 export default function Editor() {
@@ -77,7 +77,7 @@ export default function Editor() {
 
   const addObject = (kind: ObjectKind) => {
     const id = `${kind}-${Date.now().toString(36)}`;
-    const base: SceneObject = { id, name: { building: "Immeuble", car: "Voiture", sphere: "Sphère", lamp: "Lampadaire", model: "Modèle" }[kind], kind, position: [0, kind === "sphere" ? 1 : 0, 0], rotationY: 0, scale: kind === "building" ? 10 : 1, color: kind === "car" ? "#1d3d6b" : "#b0a898", metalness: kind === "car" ? 0.6 : 0, roughness: kind === "car" ? 0.3 : 0.7, visible: true };
+    const base: SceneObject = { id, name: { building: "Immeuble", car: "Voiture", sphere: "Sphère", lamp: "Lampadaire", model: "Modèle", sculpt: "Modèle IA" }[kind], kind, position: [0, kind === "sphere" ? 1 : 0, 0], rotationY: 0, scale: kind === "building" ? 10 : 1, color: kind === "car" ? "#1d3d6b" : "#b0a898", metalness: kind === "car" ? 0.6 : 0, roughness: kind === "car" ? 0.3 : 0.7, visible: true };
     setState((s) => ({ ...s, objects: [...s.objects, base] }));
     setSelectedId(id); setTab("object");
   };
@@ -148,11 +148,11 @@ export default function Editor() {
           <TreeItem label="Route & trottoirs" onClick={() => { setTab("ground"); setPanel("inspector"); }} />
           <TreeItem label="Post-processing" onClick={() => { setTab("render"); setPanel("inspector"); }} />
         </TreeGroup>
-        {(["building", "car", "lamp", "sphere", "model"] as ObjectKind[]).map((k) => {
+        {(["building", "car", "lamp", "sphere", "model", "sculpt"] as ObjectKind[]).map((k) => {
           const list = state.objects.filter((o) => o.kind === k); if (!list.length) return null;
           const Icon = KIND_ICON[k];
           return (
-            <TreeGroup key={k} label={{ building: "Bâtiments", car: "Véhicules", lamp: "Éclairage urbain", sphere: "Sondes", model: "Modèles importés" }[k]} icon={Icon}>
+            <TreeGroup key={k} label={{ building: "Bâtiments", car: "Véhicules", lamp: "Éclairage urbain", sphere: "Sondes", model: "Modèles importés", sculpt: "Modèles IA (3D)" }[k]} icon={Icon}>
               {list.map((o) => <TreeItem key={o.id} label={o.name} active={o.id === selectedId} dim={!o.visible} onClick={() => { setSelectedId(o.id); setTab("object"); }} />)}
             </TreeGroup>
           );
@@ -164,8 +164,37 @@ export default function Editor() {
     </div>
   );
 
-  const inspector = <Inspector state={state} update={update} tab={tab} setTab={setTab} selected={selected} onTexture={(slot, f, t) => void engineRef.current?.applyTexture(f, slot, t)} onHdri={(f) => { void engineRef.current?.loadHdri(f).then(() => { setState((s) => ({ ...s, environment: { ...s.environment, useHdri: true } })); flash("HDRI chargé"); }).catch(() => flash("HDRI illisible")); }} />;
-  const copilot = <Copilot state={state} assets={assets} onAddAssets={addAssets} screenshot={() => engineRef.current?.screenshot() ?? null} onApply={(p) => setState((s) => applyPatch(s, p))} onActions={runActions} />;
+  const inspector = (
+    <Inspector
+      state={state}
+      update={update}
+      tab={tab}
+      setTab={setTab}
+      selected={selected}
+      onTexture={(slot, f, t) => void engineRef.current?.applyTexture(f, slot, t)}
+      onHdri={(f) => {
+        void engineRef.current?.loadHdri(f).then(() => {
+          setState((s) => ({ ...s, environment: { ...s.environment, useHdri: true } }));
+          flash("HDRI chargé");
+        }).catch(() => flash("HDRI illisible"));
+      }}
+      onRefineAi={(id) => {
+        setSelectedId(id);
+        setPanel("ai");
+      }}
+    />
+  );
+  const copilot = (
+    <Copilot
+      state={state}
+      selectedId={selectedId}
+      assets={assets}
+      onAddAssets={addAssets}
+      screenshot={() => engineRef.current?.screenshot() ?? null}
+      onApply={(p) => setState((s) => applyPatch(s, p))}
+      onActions={runActions}
+    />
+  );
 
   return (
     <div className="fixed inset-0 flex flex-col bg-background text-foreground">
@@ -180,6 +209,7 @@ export default function Editor() {
         {fileBtn("Ouvrir JSON", ".json,application/json", (f) => void importJson(f), FolderTree)}
         <button onClick={exportJson} className="flex shrink-0 items-center gap-1 rounded-sm px-2 py-1.5 text-xs hover:bg-accent"><Download className="h-3.5 w-3.5" /><span className="hidden sm:inline">Export JSON</span></button>
         <button onClick={exportStill} className="flex shrink-0 items-center gap-1 rounded-sm px-2 py-1.5 text-xs hover:bg-accent"><Camera className="h-3.5 w-3.5" /><span className="hidden sm:inline">Rendu PNG</span></button>
+        <button onClick={() => setPanel(panel === "ai" ? null : "ai")} className={`flex shrink-0 items-center gap-1 rounded-sm px-2 py-1.5 text-xs font-semibold ${panel === "ai" ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground hover:bg-accent"}`}><Sparkles className="h-3.5 w-3.5" />IA Studio</button>
         <button onClick={() => { setPlaying(true); setPanel(null); }} className="flex shrink-0 items-center gap-1 rounded-sm bg-primary px-2 py-1.5 text-xs font-semibold text-primary-foreground"><Play className="h-3.5 w-3.5" />Jouer</button>
         <div className="ml-auto flex shrink-0 gap-1 lg:hidden">
           <PanelBtn active={panel === "tree"} onClick={() => setPanel(panel === "tree" ? null : "tree")} label="Arbre"><FolderTree className="h-4 w-4" /></PanelBtn>
@@ -210,6 +240,15 @@ export default function Editor() {
             <PanelBtn active={gizmo === "scale"} onClick={() => setGizmo("scale")} label="Échelle"><Scale3d className="h-4 w-4" /></PanelBtn>
             {selectedId && <PanelBtn active={false} onClick={removeSelected} label="Supprimer"><Trash2 className="h-4 w-4 text-destructive" /></PanelBtn>}
           </div>}
+          {!playing && (
+            <button
+              onClick={() => setPanel(panel === "ai" ? null : "ai")}
+              className="absolute bottom-16 right-3 z-[5] flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground shadow-lg hover:bg-primary/90"
+            >
+              <Sparkles className="h-4 w-4" />
+              {panel === "ai" ? "Fermer l'IA" : "IA · Retouche 3D"}
+            </button>
+          )}
           {toast && <div className="absolute right-2 top-2 rounded-sm bg-primary px-3 py-1.5 text-xs text-primary-foreground">{toast}</div>}
         </main>
 

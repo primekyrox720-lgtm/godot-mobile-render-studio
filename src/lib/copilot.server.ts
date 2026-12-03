@@ -82,3 +82,132 @@ Respond ONLY with a JSON object: {"explanation": string (user's language, defaul
     throw e;
   }
 }
+
+/** Photo → 3D: the model decomposes the subject into primitives that the engine reassembles into a mesh. */
+export async function runSculpt(input: { image: string; hint: string; model?: string | undefined }): Promise<{ name: string; parts: string | null; text: string; error?: string }> {
+  const model: CopilotModel = (COPILOT_MODELS as readonly string[]).includes(input.model ?? "") ? (input.model as CopilotModel) : DEFAULT_MODEL;
+  const instructions = `You are a senior 3D modeller. From the photo, reconstruct the main subject (vehicle, character, prop...) as a 3D model built from 25-120 primitives.
+Decompose it into parts (body panels, wheels, windows, lights, limbs, head, clothing...), estimate real-world dimensions in metres, and reassemble them with accurate proportions, curves (use spheres/capsules/cylinders/tori for rounded forms) and colours sampled from the photo.
+Coordinates: Y up, ground at y=0 (the model stands on it), front faces +Z, centred on x=0,z=0.
+Shapes and "size" meaning: box [w,h,d]; sphere [w,h,d] ellipsoid diameters; cylinder [diameter,height,_] along Y; cone [diameter,height,_]; torus [outer diameter,_,tube diameter] in XY plane; capsule [diameter,total height,_] along Y. "rotation" [x,y,z] radians (e.g. wheels: cylinder rotated z=1.5708).
+Respond ONLY with JSON: {"name": string, "explanation": string (user's language, default French, 2-4 sentences describing the decomposition), "parts": [{"shape","position":[x,y,z],"rotation":[x,y,z],"size":[a,b,c],"color":"#rrggbb","metalness":0-1,"roughness":0-1}]}.`;
+  try {
+    const common = {
+      instructions,
+      input: [{ role: "user" as const, content: [
+        { type: "input_text" as const, text: `Return JSON. Build the 3D model of this subject.${input.hint ? ` User notes: ${input.hint}` : ""}` },
+        { type: "input_image" as const, image_url: input.image, detail: "high" as const },
+      ] }],
+      text: { format: { type: "json_object" as const } },
+    };
+    const stream =
+      model === "openai/gpt-6.2-sol" ? await streamResponse({ ...common, model: "openai/gpt-6.2-sol" })
+      : model === "openai/gpt-6.1-sol" ? await streamResponse({ ...common, model: "openai/gpt-6.1-sol" })
+      : model === "openai/gpt-6.1-terra" ? await streamResponse({ ...common, model: "openai/gpt-6.1-terra" })
+      : await streamResponse({ ...common, model: "openai/gpt-6-astra" });
+    let text = "";
+    for await (const ev of stream) if (ev.type === "response.output_text.delta") text += ev.delta;
+    try {
+      const p = JSON.parse(text) as { name?: unknown; explanation?: unknown; parts?: unknown };
+      return { name: typeof p.name === "string" ? p.name.slice(0, 60) : "Modèle IA", text: typeof p.explanation === "string" ? p.explanation : "Modèle créé.", parts: Array.isArray(p.parts) ? JSON.stringify(p.parts) : null };
+    } catch {
+      return { name: "", text: "", parts: null, error: "Réponse IA illisible" };
+    }
+  } catch (e) {
+    if (e instanceof GatewayError) {
+      console.error("sculpt gateway error", e.code, e.httpStatus, e.ids);
+      return { name: "", text: "", parts: null, error: e.httpStatus === 402 ? "Crédits IA épuisés." : e.httpStatus === 429 ? "Trop de requêtes, réessaie dans un instant." : "L'IA de modélisation est indisponible pour le moment." };
+    }
+    throw e;
+  }
+}
+
+/** Image + Consignes de retouche → Affinage 3D: affine et ajuste la géométrie et les pièces d'un modèle 3D existant. */
+export async function runRefineSculpt(input: {
+  image?: string;
+  hint: string;
+  existingParts: any[];
+  objectName?: string;
+  model?: string | undefined;
+}): Promise<{ name: string; parts: string | null; text: string; error?: string }> {
+  const model: CopilotModel = (COPILOT_MODELS as readonly string[]).includes(input.model ?? "") ? (input.model as CopilotModel) : DEFAULT_MODEL;
+  const instructions = `You are a lead 3D technical artist in a game engine studio.
+Your task is to refine, modify, and upgrade the geometry and pieces of an existing 3D model according to the game creator's retouching instructions and optional reference image.
+
+You are provided with:
+1) The current 3D primitive pieces of the model (shape, position [x,y,z], rotation [x,y,z], size [sx,sy,sz], color, metalness, roughness).
+2) The creator's retouching guidelines ("consignes de retouche"), e.g., refining curves, adding pieces like spoilers, mirrors, headlights, modifying proportions, adjusting materials.
+3) An optional reference image showing the desired look or specific details.
+
+Rules:
+- Adapt and refine the geometry: keep the identity of the model, modify existing pieces where requested, add new pieces for missing details, or remove obsolete ones.
+- Produce between 25 and 140 solid primitives with harmonious proportions.
+- Coordinate system: Y up, ground at y=0 (stands on ground), front faces +Z, centered around x=0, z=0.
+- Shape sizes: box [w,h,d]; sphere [w,h,d]; cylinder [diameter,height,_] along Y; cone [diameter,height,_]; torus [outer diameter,_,tube diameter] in XY plane; capsule [diameter,total height,_] along Y.
+- Rotation [x,y,z] in radians.
+- Colors: hex #rrggbb. Metalness 0..1, Roughness 0..1.
+- Respond ONLY with valid JSON:
+{
+  "name": string (short descriptive name),
+  "explanation": string (in French, 2-4 sentences explaining specifically which geometric parts were modified, added, or refined according to instructions and image),
+  "parts": [
+    { "shape": "box"|"sphere"|"cylinder"|"cone"|"torus"|"capsule", "position": [x,y,z], "rotation": [x,y,z], "size": [x,y,z], "color": "#rrggbb", "metalness": 0-1, "roughness": 0-1 }
+  ]
+}`;
+
+  try {
+    const userContent: Array<{ type: "input_text"; text: string } | { type: "input_image"; image_url: string; detail: "high" }> = [];
+    const partsSummary = JSON.stringify(input.existingParts.slice(0, 90));
+    userContent.push({
+      type: "input_text",
+      text: `Return JSON only. Refine the 3D model geometry "${input.objectName ?? "Modèle"}".
+Current parts (${input.existingParts.length}): ${partsSummary}
+User retouching guidelines: ${input.hint || "Affine la géométrie, améliore les détails et les proportions selon l'image."}`,
+    });
+
+    if (input.image) {
+      userContent.push({
+        type: "input_image",
+        image_url: input.image,
+        detail: "high",
+      });
+    }
+
+    const common = {
+      instructions,
+      input: [{ role: "user" as const, content: userContent }],
+      text: { format: { type: "json_object" as const } },
+    };
+
+    const stream =
+      model === "openai/gpt-6.2-sol" ? await streamResponse({ ...common, model: "openai/gpt-6.2-sol" })
+      : model === "openai/gpt-6.1-sol" ? await streamResponse({ ...common, model: "openai/gpt-6.1-sol" })
+      : model === "openai/gpt-6.1-terra" ? await streamResponse({ ...common, model: "openai/gpt-6.1-terra" })
+      : await streamResponse({ ...common, model: "openai/gpt-6-astra" });
+
+    let text = "";
+    for await (const ev of stream) if (ev.type === "response.output_text.delta") text += ev.delta;
+
+    try {
+      const p = JSON.parse(text) as { name?: unknown; explanation?: unknown; parts?: unknown };
+      return {
+        name: typeof p.name === "string" ? p.name.slice(0, 60) : input.objectName ?? "Modèle affiné",
+        text: typeof p.explanation === "string" ? p.explanation : "Géométrie affinée avec succès.",
+        parts: Array.isArray(p.parts) ? JSON.stringify(p.parts) : null,
+      };
+    } catch {
+      return { name: "", text: "", parts: null, error: "Réponse IA illisible" };
+    }
+  } catch (e) {
+    if (e instanceof GatewayError) {
+      console.error("refine sculpt gateway error", e.code, e.httpStatus, e.ids);
+      return {
+        name: "",
+        text: "",
+        parts: null,
+        error: e.httpStatus === 402 ? "Crédits IA épuisés." : e.httpStatus === 429 ? "Trop de requêtes, réessaie dans un instant." : "L'IA de retouche géométrique est indisponible pour le moment.",
+      };
+    }
+    throw e;
+  }
+}
